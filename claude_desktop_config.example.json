@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "dovetail": {
+      "command": "node",
+      "args": ["/absolute/path/to/mcp-dovetail/dist/index.js"],
+      "env": {
+        "DOVETAIL_API_TOKEN": "your_dovetail_token_here"
+      }
+    }
+  }
+}
