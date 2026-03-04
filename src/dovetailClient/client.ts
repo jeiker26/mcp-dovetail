@@ -9,66 +9,59 @@ import type {
   DovetailInsight,
   DovetailHighlight,
   DovetailNote,
+  DovetailData,
   DovetailTag,
   DovetailPaginatedResponse,
   DovetailSingleResponse,
+  DovetailMarkdownExport,
 } from "./types.js";
 import { logger } from "../logger.js";
 
 const BASE_URL = "https://dovetail.com/api/v1";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_RETRIES = 3;
-const RETRY_DELAY_MS = 500;
+const RETRY_DELAY_MS = 1_000;
+const SOURCE_TAG = "dovetail-mcp-v1";
 
-export interface ListProjectsParams {
-  limit?: number;
-  cursor?: string;
-  folder_id?: string;
+// ── Query string builder (bracket notation) ───────────────────────────────────
+
+type QueryParams = Record<string, unknown>;
+
+function appendBracketParams(params: URLSearchParams, prefix: string, value: unknown): void {
+  if (value === undefined || value === null) return;
+
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => {
+      if (v !== undefined && v !== null && String(v).length > 0) {
+        params.append(`${prefix}[${i}]`, String(v));
+      }
+    });
+    return;
+  }
+
+  if (typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      appendBracketParams(params, `${prefix}[${k}]`, v);
+    }
+    return;
+  }
+
+  const str = String(value);
+  if (str.length > 0) params.append(prefix, str);
 }
 
-export interface ListInsightsParams {
-  limit?: number;
-  cursor?: string;
-  project_id?: string;
+function buildQueryString(params: QueryParams): string {
+  const searchParams = new URLSearchParams();
+  searchParams.set("source", SOURCE_TAG);
+
+  for (const [key, value] of Object.entries(params)) {
+    appendBracketParams(searchParams, key, value);
+  }
+
+  return `?${searchParams.toString()}`;
 }
 
-export interface ListHighlightsParams {
-  limit?: number;
-  cursor?: string;
-  project_id?: string;
-  note_id?: string;
-}
-
-export interface ListNotesParams {
-  limit?: number;
-  cursor?: string;
-  project_id?: string;
-}
-
-export interface ListTagsParams {
-  limit?: number;
-  cursor?: string;
-}
-
-export interface SearchParams {
-  query: string;
-  project_id?: string;
-  tags?: string[];
-  limit?: number;
-  cursor?: string;
-}
-
-export interface SearchResult {
-  id: string;
-  type: "insight" | "highlight" | "note";
-  title?: string;
-  content: string;
-  project_id?: string;
-  tags?: DovetailTag[];
-  created_at: string;
-  url?: string;
-  score?: number;
-}
+// ── Error types ───────────────────────────────────────────────────────────────
 
 export class DovetailApiError extends Error {
   constructor(
@@ -88,6 +81,8 @@ export class DovetailRateLimitError extends DovetailApiError {
   }
 }
 
+// ── HTTP layer ────────────────────────────────────────────────────────────────
+
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -101,22 +96,19 @@ async function fetchWithRetry(
   const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
 
   try {
-    const response = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-    });
+    const response = await fetch(url, { ...options, signal: controller.signal });
 
     if (response.status === 429 && retries > 0) {
       const retryAfter = response.headers.get("Retry-After");
-      const delay = retryAfter ? parseInt(retryAfter, 10) * 1000 : RETRY_DELAY_MS * (MAX_RETRIES - retries + 1);
-      logger.warn(`Rate limited by Dovetail API. Retrying after ${delay}ms. Retries left: ${retries - 1}`);
+      const delay = retryAfter ? parseInt(retryAfter, 10) * 1000 : RETRY_DELAY_MS * 2 ** (MAX_RETRIES - retries);
+      logger.warn(`Rate limited. Retrying after ${delay}ms. Retries left: ${retries - 1}`);
       await sleep(delay);
       return fetchWithRetry(url, options, retries - 1);
     }
 
     if (response.status >= 500 && retries > 0) {
-      logger.warn(`Dovetail API server error ${response.status}. Retrying. Retries left: ${retries - 1}`);
-      await sleep(RETRY_DELAY_MS * (MAX_RETRIES - retries + 1));
+      logger.warn(`Server error ${response.status}. Retrying. Retries left: ${retries - 1}`);
+      await sleep(RETRY_DELAY_MS * 2 ** (MAX_RETRIES - retries));
       return fetchWithRetry(url, options, retries - 1);
     }
 
@@ -126,19 +118,73 @@ async function fetchWithRetry(
   }
 }
 
-function buildQueryString(params: Record<string, string | number | string[] | undefined>): string {
-  const searchParams = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value === undefined || value === null) continue;
-    if (Array.isArray(value)) {
-      value.forEach((v) => searchParams.append(`${key}[]`, String(v)));
-    } else {
-      searchParams.set(key, String(value));
-    }
-  }
-  const qs = searchParams.toString();
-  return qs ? `?${qs}` : "";
+// ── Param types ───────────────────────────────────────────────────────────────
+
+export interface PageParams {
+  start_cursor?: string;
+  limit?: number;
 }
+
+export interface CreatedAtFilter {
+  gt?: string;
+  gte?: string;
+  lt?: string;
+  lte?: string;
+}
+
+export interface TitleFilter {
+  contains?: string;
+  equal_to?: string;
+}
+
+export interface InsightFilterParams {
+  created_at?: CreatedAtFilter;
+  project_id?: string | string[];
+  published?: boolean;
+  title?: TitleFilter;
+}
+
+export interface DataFilterParams {
+  created_at?: CreatedAtFilter;
+  project_id?: string | string[];
+  title?: TitleFilter;
+}
+
+export interface ProjectFilterParams {
+  title?: TitleFilter;
+}
+
+export type SortParam = string | string[];
+
+export interface ListInsightsParams {
+  page?: PageParams;
+  filter?: InsightFilterParams;
+  sort?: SortParam;
+}
+
+export interface ListDataParams {
+  page?: PageParams;
+  filter?: DataFilterParams;
+  sort?: SortParam;
+}
+
+export interface ListProjectsParams {
+  page?: PageParams;
+  filter?: ProjectFilterParams;
+  sort?: SortParam;
+}
+
+export interface ListHighlightsParams {
+  page?: PageParams;
+  project_id?: string;
+  note_id?: string;
+}
+
+export interface ListTagsParams {
+  page?: PageParams;
+}
+
+// ── Client ────────────────────────────────────────────────────────────────────
 
 export class DovetailClient {
   private readonly headers: Record<string, string>;
@@ -147,29 +193,18 @@ export class DovetailClient {
     this.headers = buildAuthHeader(token);
   }
 
-  private async get<T>(endpoint: string, params?: Record<string, string | number | string[] | undefined>): Promise<T> {
-    const qs = params ? buildQueryString(params) : "";
+  private async get<T>(endpoint: string, params?: QueryParams): Promise<T> {
+    const qs = buildQueryString(params ?? {});
     const url = `${BASE_URL}${endpoint}${qs}`;
-
     const start = Date.now();
-    const response = await fetchWithRetry(url, {
-      method: "GET",
-      headers: this.headers,
-    });
+
+    const response = await fetchWithRetry(url, { method: "GET", headers: this.headers });
     const durationMs = Date.now() - start;
 
-    if (response.status === 401) {
-      throw new DovetailApiError(401, endpoint, "Unauthorized: check your DOVETAIL_API_TOKEN.");
-    }
-    if (response.status === 403) {
-      throw new DovetailApiError(403, endpoint, "Forbidden: insufficient permissions for this resource.");
-    }
-    if (response.status === 404) {
-      throw new DovetailApiError(404, endpoint, `Resource not found: ${endpoint}`);
-    }
-    if (response.status === 429) {
-      throw new DovetailRateLimitError(endpoint);
-    }
+    if (response.status === 401) throw new DovetailApiError(401, endpoint, "Unauthorized: check your DOVETAIL_API_TOKEN.");
+    if (response.status === 403) throw new DovetailApiError(403, endpoint, "Forbidden: insufficient permissions.");
+    if (response.status === 404) throw new DovetailApiError(404, endpoint, `Resource not found: ${endpoint}`);
+    if (response.status === 429) throw new DovetailRateLimitError(endpoint);
 
     if (!response.ok) {
       const text = await response.text().catch(() => "");
@@ -180,11 +215,13 @@ export class DovetailClient {
     return response.json() as Promise<T>;
   }
 
+  // ── Projects ────────────────────────────────────────────────────────────────
+
   async listProjects(params?: ListProjectsParams): Promise<DovetailPaginatedResponse<DovetailProject>> {
     return this.get<DovetailPaginatedResponse<DovetailProject>>("/projects", {
-      limit: params?.limit,
-      cursor: params?.cursor,
-      folder_id: params?.folder_id,
+      page: params?.page,
+      filter: params?.filter,
+      sort: params?.sort,
     });
   }
 
@@ -192,11 +229,21 @@ export class DovetailClient {
     return this.get<DovetailSingleResponse<DovetailProject>>(`/projects/${projectId}`);
   }
 
+  // ── Insights ────────────────────────────────────────────────────────────────
+
   async listInsights(params?: ListInsightsParams): Promise<DovetailPaginatedResponse<DovetailInsight>> {
     return this.get<DovetailPaginatedResponse<DovetailInsight>>("/insights", {
-      limit: params?.limit,
-      cursor: params?.cursor,
-      project_id: params?.project_id,
+      page: params?.page,
+      filter: params?.filter,
+      sort: params?.sort,
+    });
+  }
+
+  async listPersonalInsights(userId: string, params?: ListInsightsParams): Promise<DovetailPaginatedResponse<DovetailInsight>> {
+    return this.get<DovetailPaginatedResponse<DovetailInsight>>(`/insights/user/${userId}`, {
+      page: params?.page,
+      filter: params?.filter,
+      sort: params?.sort,
     });
   }
 
@@ -204,20 +251,44 @@ export class DovetailClient {
     return this.get<DovetailSingleResponse<DovetailInsight>>(`/insights/${insightId}`);
   }
 
-  async listHighlights(params?: ListHighlightsParams): Promise<DovetailPaginatedResponse<DovetailHighlight>> {
-    return this.get<DovetailPaginatedResponse<DovetailHighlight>>("/highlights", {
-      limit: params?.limit,
-      cursor: params?.cursor,
-      project_id: params?.project_id,
-      note_id: params?.note_id,
+  async getInsightMarkdown(insightId: string): Promise<DovetailMarkdownExport> {
+    return this.get<DovetailMarkdownExport>(`/insights/${insightId}/export/markdown`);
+  }
+
+  // ── Data (notes/transcripts) ────────────────────────────────────────────────
+
+  async listData(params?: ListDataParams): Promise<DovetailPaginatedResponse<DovetailData>> {
+    return this.get<DovetailPaginatedResponse<DovetailData>>("/data", {
+      page: params?.page,
+      filter: params?.filter,
+      sort: params?.sort,
     });
   }
 
-  async listNotes(params?: ListNotesParams): Promise<DovetailPaginatedResponse<DovetailNote>> {
+  async getData(dataId: string): Promise<DovetailSingleResponse<DovetailData>> {
+    return this.get<DovetailSingleResponse<DovetailData>>(`/data/${dataId}`);
+  }
+
+  async getDataMarkdown(dataId: string): Promise<DovetailMarkdownExport> {
+    return this.get<DovetailMarkdownExport>(`/data/${dataId}/export/markdown`);
+  }
+
+  // ── Highlights ──────────────────────────────────────────────────────────────
+
+  async listHighlights(params?: ListHighlightsParams): Promise<DovetailPaginatedResponse<DovetailHighlight>> {
+    return this.get<DovetailPaginatedResponse<DovetailHighlight>>("/highlights", {
+      page: params?.page,
+      ...(params?.project_id ? { "filter[project_id]": params.project_id } : {}),
+      ...(params?.note_id ? { "filter[note_id]": params.note_id } : {}),
+    });
+  }
+
+  // ── Notes ───────────────────────────────────────────────────────────────────
+
+  async listNotes(params?: { page?: PageParams; project_id?: string }): Promise<DovetailPaginatedResponse<DovetailNote>> {
     return this.get<DovetailPaginatedResponse<DovetailNote>>("/notes", {
-      limit: params?.limit,
-      cursor: params?.cursor,
-      project_id: params?.project_id,
+      page: params?.page,
+      ...(params?.project_id ? { "filter[project_id]": params.project_id } : {}),
     });
   }
 
@@ -225,112 +296,22 @@ export class DovetailClient {
     return this.get<DovetailSingleResponse<DovetailNote>>(`/notes/${noteId}`);
   }
 
+  // ── Tags ────────────────────────────────────────────────────────────────────
+
   async listTags(params?: ListTagsParams): Promise<DovetailPaginatedResponse<DovetailTag>> {
     return this.get<DovetailPaginatedResponse<DovetailTag>>("/tags", {
-      limit: params?.limit,
-      cursor: params?.cursor,
+      page: params?.page,
     });
   }
 
-  /**
-   * Search across insights, highlights and notes.
-   * Dovetail's search API is queried per resource type and results are merged and ranked client-side.
-   */
-  async search(params: SearchParams): Promise<DovetailPaginatedResponse<SearchResult>> {
-    const limit = params.limit ?? 10;
+  // ── Item resolver ───────────────────────────────────────────────────────────
 
-    const [insightsRes, highlightsRes, notesRes] = await Promise.allSettled([
-      this.listInsights({ limit, cursor: params.cursor, project_id: params.project_id }),
-      this.listHighlights({ limit, cursor: params.cursor, project_id: params.project_id }),
-      this.listNotes({ limit, cursor: params.cursor, project_id: params.project_id }),
-    ]);
-
-    const results: SearchResult[] = [];
-    const query = params.query.toLowerCase();
-
-    if (insightsRes.status === "fulfilled") {
-      for (const insight of insightsRes.value.data) {
-        const text = `${insight.title ?? ""} ${insight.content ?? ""}`.toLowerCase();
-        if (text.includes(query)) {
-          const tagMatch = !params.tags?.length ||
-            insight.tags?.some((t) => params.tags!.includes(t.id) || params.tags!.includes(t.title));
-          if (tagMatch) {
-            results.push({
-              id: insight.id,
-              type: "insight",
-              title: insight.title,
-              content: insight.content ?? insight.title,
-              project_id: insight.project_id,
-              tags: insight.tags,
-              created_at: insight.created_at,
-              url: insight.url,
-            });
-          }
-        }
-      }
-    }
-
-    if (highlightsRes.status === "fulfilled") {
-      for (const highlight of highlightsRes.value.data) {
-        const text = highlight.content.toLowerCase();
-        if (text.includes(query)) {
-          const tagMatch = !params.tags?.length ||
-            highlight.tags?.some((t) => params.tags!.includes(t.id) || params.tags!.includes(t.title));
-          if (tagMatch) {
-            results.push({
-              id: highlight.id,
-              type: "highlight",
-              content: highlight.content,
-              project_id: highlight.project_id,
-              tags: highlight.tags,
-              created_at: highlight.created_at,
-              url: highlight.url,
-            });
-          }
-        }
-      }
-    }
-
-    if (notesRes.status === "fulfilled") {
-      for (const note of notesRes.value.data) {
-        const text = `${note.title ?? ""} ${note.content ?? ""}`.toLowerCase();
-        if (text.includes(query)) {
-          const tagMatch = !params.tags?.length ||
-            note.tags?.some((t) => params.tags!.includes(t.id) || params.tags!.includes(t.title));
-          if (tagMatch) {
-            results.push({
-              id: note.id,
-              type: "note",
-              title: note.title,
-              content: note.content ?? note.title,
-              project_id: note.project_id,
-              tags: note.tags,
-              created_at: note.created_at,
-              url: note.url,
-            });
-          }
-        }
-      }
-    }
-
-    results.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-
-    return {
-      data: results.slice(0, limit),
-      hasMore: results.length > limit,
-    };
-  }
-
-  /**
-   * Get a single item by ID, trying insights, notes, and highlights in order.
-   */
-  async getItem(itemId: string): Promise<DovetailInsight | DovetailNote | DovetailHighlight> {
-    const attempts = [
+  async getItem(itemId: string): Promise<DovetailInsight | DovetailData | DovetailNote> {
+    for (const attempt of [
       () => this.getInsight(itemId).then((r) => r.data),
+      () => this.getData(itemId).then((r) => r.data),
       () => this.getNote(itemId).then((r) => r.data),
-    ];
-
-    for (const attempt of attempts) {
+    ]) {
       try {
         return await attempt();
       } catch (err) {
@@ -338,7 +319,6 @@ export class DovetailClient {
         throw err;
       }
     }
-
     throw new DovetailApiError(404, `/items/${itemId}`, `Item not found: ${itemId}`);
   }
 }

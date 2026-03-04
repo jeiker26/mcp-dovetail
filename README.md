@@ -1,15 +1,17 @@
 # mcp-dovetail
 
-MCP server that connects [Claude Desktop](https://claude.ai/download) to [Dovetail](https://dovetail.com) — your user research platform. Query projects, insights, highlights, notes, and tags directly from Claude.
+MCP server that connects [Claude Desktop](https://claude.ai/download) to [Dovetail](https://dovetail.com) — your user research platform. Query projects, insights, data, highlights, notes, and tags directly from Claude.
 
 ---
 
 ## Features
 
-- **7 MCP tools** covering the full Dovetail read API
+- **12 MCP tools** covering the full Dovetail read API
+- Advanced filtering by date range, title, project, published status, and tags
+- Markdown export for insights and data items — ready for Claude to read directly
 - Read-only access by default — no write operations
 - In-memory caching to reduce redundant API calls
-- Automatic retries with back-off on rate limits and server errors
+- Automatic retries with exponential back-off on rate limits and server errors
 - Structured logging to stderr (never to stdout, which is reserved for MCP protocol)
 - API tokens are never logged
 
@@ -17,15 +19,64 @@ MCP server that connects [Claude Desktop](https://claude.ai/download) to [Doveta
 
 ## Available Tools
 
+### Projects
+
 | Tool | Description |
 |---|---|
-| `dovetail_list_projects` | List all projects (paginated) |
-| `dovetail_get_project` | Get a project by ID, optionally with insights |
-| `dovetail_search` | Search across insights, highlights, and notes |
-| `dovetail_get_item` | Get a single insight, note, or highlight by ID |
-| `dovetail_list_tags` | List all workspace tags |
+| `dovetail_list_projects` | List all projects. Supports pagination, title filtering, and sorting |
+| `dovetail_get_project` | Get a project by ID, optionally including its insights |
+
+### Insights
+
+| Tool | Description |
+|---|---|
+| `dovetail_list_personal_insights` | List insights scoped to a specific user's projects |
+| `dovetail_get_insight_content` | Get the full content of an insight in markdown format |
+
+### Data (notes & transcripts)
+
+| Tool | Description |
+|---|---|
+| `dovetail_list_data` | List data items (notes, transcripts). Supports pagination, date range, title, and project filters |
+| `dovetail_get_data` | Get a specific data item by ID |
+| `dovetail_get_data_content` | Get the full content of a data item in markdown format |
+
+### Highlights & Tags
+
+| Tool | Description |
+|---|---|
 | `dovetail_get_highlights` | Get highlights, filtered by project or note |
-| `dovetail_export_summary` | Export a full project summary |
+| `dovetail_list_tags` | List all workspace tags with highlight counts |
+
+### Search & Discovery
+
+| Tool | Description |
+|---|---|
+| `dovetail_search` | Search across insights and data items by text query, project, and tags |
+| `dovetail_get_item` | Get a single item by ID — resolves across insights, data, and notes |
+| `dovetail_export_summary` | Export a full project summary: insights, data, highlights, and tag statistics |
+
+### Filtering & Sorting
+
+Most listing tools support a common set of parameters:
+
+```
+page:
+  start_cursor   Cursor from a previous response (pagination)
+  limit          Items per page, 1–100
+
+filter:
+  created_at:
+    gt / gte     After this date (exclusive / inclusive)
+    lt / lte     Before this date (exclusive / inclusive)
+  project_id     Single ID or array of IDs
+  title:
+    contains     Substring match
+    equal_to     Exact match
+  published      Boolean (insights only)
+
+sort              "property:direction" or array, e.g. "created_at:desc"
+```
 
 ---
 
@@ -147,6 +198,9 @@ Once connected, try asking Claude:
 > "List my Dovetail projects"
 > "Search Dovetail for insights about onboarding"
 > "Show me the highlights from project X"
+> "Get the full content of insight Y in markdown"
+> "List all data items in project X created after 2024-01-01"
+> "Show me all insights published by user Z"
 
 ---
 
@@ -185,28 +239,35 @@ npm test -- --coverage
 
 ```
 src/
-├── index.ts              # MCP server entry point
-├── logger.ts             # Structured stderr logger
+├── index.ts                    # MCP server entry point (registers all 12 tools)
+├── logger.ts                   # Structured JSON logger to stderr
 ├── auth/
-│   └── token.ts          # API token management
+│   └── token.ts                # API token management
 ├── cache/
-│   └── cache.ts          # TTL in-memory cache
+│   └── cache.ts                # TTL in-memory cache
 ├── dovetailClient/
-│   ├── client.ts         # Dovetail REST API client (retries, timeouts)
-│   └── types.ts          # TypeScript types for Dovetail resources
+│   ├── client.ts               # Dovetail REST API client (retries, timeouts, bracket-notation query builder)
+│   └── types.ts                # TypeScript types for all Dovetail resources
 ├── normalizers/
-│   ├── project.ts        # Project response normalizer
-│   ├── insight.ts        # Insight response normalizer
-│   ├── highlight.ts      # Highlight response normalizer
-│   └── tag.ts            # Tag response normalizer
+│   ├── project.ts              # Project response normalizer
+│   ├── insight.ts              # Insight response normalizer
+│   ├── highlight.ts            # Highlight response normalizer
+│   ├── data.ts                 # Data item response normalizer
+│   └── tag.ts                  # Tag response normalizer
 ├── tools/
-│   ├── listProjects.ts   # dovetail_list_projects tool
-│   ├── getProject.ts     # dovetail_get_project tool
-│   ├── search.ts         # dovetail_search tool
-│   ├── getItem.ts        # dovetail_get_item tool
-│   ├── listTags.ts       # dovetail_list_tags tool
-│   ├── getHighlights.ts  # dovetail_get_highlights tool
-│   └── exportSummary.ts  # dovetail_export_summary tool
+│   ├── shared.ts               # Shared Zod schemas (page, filter, sort)
+│   ├── listProjects.ts         # dovetail_list_projects
+│   ├── getProject.ts           # dovetail_get_project
+│   ├── search.ts               # dovetail_search
+│   ├── getItem.ts              # dovetail_get_item
+│   ├── listTags.ts             # dovetail_list_tags
+│   ├── getHighlights.ts        # dovetail_get_highlights
+│   ├── exportSummary.ts        # dovetail_export_summary
+│   ├── listData.ts             # dovetail_list_data
+│   ├── getData.ts              # dovetail_get_data
+│   ├── getInsightContent.ts    # dovetail_get_insight_content
+│   ├── getDataContent.ts       # dovetail_get_data_content
+│   └── listPersonalInsights.ts # dovetail_list_personal_insights
 └── tests/
     ├── normalizers.test.ts
     ├── cache.test.ts

@@ -1,24 +1,30 @@
 import { z } from "zod";
 import type { DovetailClient } from "../dovetailClient/client.js";
 import { normalizeProject } from "../normalizers/project.js";
+import { pageSchema, titleFilterSchema, sortSchema } from "./shared.js";
 import { logger } from "../logger.js";
 
 export const listProjectsSchema = z.object({
-  limit: z.number().int().min(1).max(100).optional().describe("Max items to return (1-100, default 20)"),
-  cursor: z.string().optional().describe("Pagination cursor from previous response"),
-  folderId: z.string().optional().describe("Filter by folder ID"),
+  page: pageSchema,
+  filter: z
+    .object({
+      title: titleFilterSchema,
+    })
+    .optional()
+    .describe("Filter parameters"),
+  sort: sortSchema,
 });
 
 export type ListProjectsInput = z.infer<typeof listProjectsSchema>;
 
 export async function listProjects(client: DovetailClient, input: ListProjectsInput) {
   const start = Date.now();
-  logger.info("tool:listProjects called", { limit: input.limit, folderId: input.folderId });
+  logger.info("tool:listProjects called");
 
   const response = await client.listProjects({
-    limit: input.limit ?? 20,
-    cursor: input.cursor,
-    folder_id: input.folderId,
+    page: input.page,
+    filter: input.filter,
+    sort: input.sort,
   });
 
   const projects = response.data.map(normalizeProject);

@@ -23,6 +23,19 @@ export interface DovetailInsight {
   id: string;
   title: string;
   content?: string;
+  published?: boolean;
+  project_id?: string;
+  tags?: DovetailTag[];
+  created_at: string;
+  updated_at?: string;
+  url?: string;
+}
+
+/** /data — notes, transcripts and other research data files */
+export interface DovetailData {
+  id: string;
+  title: string;
+  content?: string;
   project_id?: string;
   tags?: DovetailTag[];
   created_at: string;
@@ -59,6 +72,12 @@ export interface DovetailTag {
   highlight_count?: number;
   created_at: string;
   updated_at?: string;
+}
+
+export interface DovetailMarkdownExport {
+  markdown?: string;
+  content?: string;
+  [key: string]: unknown;
 }
 
 export interface DovetailPaginatedResponse<T> {
