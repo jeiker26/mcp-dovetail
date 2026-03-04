@@ -17,8 +17,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 loadEnv();
 
 import { getApiToken } from "./auth/token.js";
-import { DovetailClient } from "./dovetailClient/client.js";
-import { DovetailApiError } from "./dovetailClient/client.js";
+import { DovetailClient, DovetailApiError } from "./dovetailClient/client.js";
 import { Cache } from "./cache/cache.js";
 import { logger } from "./logger.js";
 
@@ -29,6 +28,11 @@ import { getItemSchema, getItem } from "./tools/getItem.js";
 import { listTagsSchema, listTags } from "./tools/listTags.js";
 import { getHighlightsSchema, getHighlights } from "./tools/getHighlights.js";
 import { exportSummarySchema, exportSummary } from "./tools/exportSummary.js";
+import { listDataSchema, listData } from "./tools/listData.js";
+import { getDataSchema, getData } from "./tools/getData.js";
+import { getInsightContentSchema, getInsightContent } from "./tools/getInsightContent.js";
+import { getDataContentSchema, getDataContent } from "./tools/getDataContent.js";
+import { listPersonalInsightsSchema, listPersonalInsights } from "./tools/listPersonalInsights.js";
 
 // ── Bootstrap ──────────────────────────────────────────────────────────────────
 
@@ -41,19 +45,17 @@ try {
 }
 
 const client = new DovetailClient(token);
-const cache = new Cache(60_000); // 1-minute TTL
+const cache = new Cache(60_000);
 
-// Prune stale cache entries every 5 minutes
 setInterval(() => cache.prune(), 5 * 60_000).unref();
 
 // ── MCP Server ─────────────────────────────────────────────────────────────────
 
 const server = new McpServer({
   name: "mcp-dovetail",
-  version: "0.1.0",
+  version: "0.2.0",
 });
 
-// Helper: wrap tool handlers with error normalization and caching
 function toolHandler<T extends Record<string, unknown>>(
   name: string,
   handler: (input: T) => Promise<unknown>,
@@ -94,12 +96,12 @@ function toolHandler<T extends Record<string, unknown>>(
 
 server.tool(
   "dovetail_list_projects",
-  "List all Dovetail projects accessible to the authenticated user. Supports pagination and folder filtering.",
+  "List all Dovetail projects. Supports pagination, title filtering, and sorting.",
   listProjectsSchema.shape,
   toolHandler(
     "dovetail.listProjects",
     (input) => listProjects(client, input),
-    (input) => `listProjects:${input.cursor ?? ""}:${input.folderId ?? ""}:${input.limit ?? 20}`
+    (input) => `listProjects:${JSON.stringify(input)}`
   )
 );
 
@@ -116,18 +118,14 @@ server.tool(
 
 server.tool(
   "dovetail_search",
-  "Search across Dovetail insights, highlights, and notes using a text query. Supports filtering by project and tags.",
+  "Search across Dovetail insights and data items using a text query. Supports filtering by project and tags.",
   searchSchema.shape,
-  toolHandler(
-    "dovetail.search",
-    (input) => search(client, input)
-    // Search results not cached — queries are dynamic
-  )
+  toolHandler("dovetail.search", (input) => search(client, input))
 );
 
 server.tool(
   "dovetail_get_item",
-  "Retrieve a single Dovetail item (insight, note, or highlight) by ID.",
+  "Retrieve a single Dovetail item (insight, data, or note) by ID.",
   getItemSchema.shape,
   toolHandler(
     "dovetail.getItem",
@@ -138,12 +136,12 @@ server.tool(
 
 server.tool(
   "dovetail_list_tags",
-  "List all tags in the Dovetail workspace, with highlight counts and descriptions.",
+  "List all tags in the Dovetail workspace with highlight counts and descriptions.",
   listTagsSchema.shape,
   toolHandler(
     "dovetail.listTags",
     (input) => listTags(client, input),
-    (input) => `listTags:${input.cursor ?? ""}:${input.limit ?? 50}`
+    (input) => `listTags:${JSON.stringify(input)}`
   )
 );
 
@@ -154,13 +152,13 @@ server.tool(
   toolHandler(
     "dovetail.getHighlights",
     (input) => getHighlights(client, input),
-    (input) => `getHighlights:${input.projectId ?? ""}:${input.noteId ?? ""}:${input.cursor ?? ""}:${input.limit ?? 20}`
+    (input) => `getHighlights:${JSON.stringify(input)}`
   )
 );
 
 server.tool(
   "dovetail_export_summary",
-  "Export a full summary of a Dovetail project including its insights, highlights, and tag statistics.",
+  "Export a full summary of a Dovetail project including insights, data, highlights, and tag statistics.",
   exportSummarySchema.shape,
   toolHandler(
     "dovetail.exportSummary",
@@ -169,12 +167,67 @@ server.tool(
   )
 );
 
+server.tool(
+  "dovetail_list_data",
+  "List Dovetail data items (notes and transcripts). Supports pagination, filtering by project/date/title, and sorting.",
+  listDataSchema.shape,
+  toolHandler(
+    "dovetail.listData",
+    (input) => listData(client, input),
+    (input) => `listData:${JSON.stringify(input)}`
+  )
+);
+
+server.tool(
+  "dovetail_get_data",
+  "Get a specific Dovetail data item (note or transcript) by ID.",
+  getDataSchema.shape,
+  toolHandler(
+    "dovetail.getData",
+    (input) => getData(client, input),
+    (input) => `getData:${input.dataId}`
+  )
+);
+
+server.tool(
+  "dovetail_get_insight_content",
+  "Get the full content of a Dovetail insight in markdown format, ready for Claude to read.",
+  getInsightContentSchema.shape,
+  toolHandler(
+    "dovetail.getInsightContent",
+    (input) => getInsightContent(client, input),
+    (input) => `insightContent:${input.insightId}`
+  )
+);
+
+server.tool(
+  "dovetail_get_data_content",
+  "Get the full content of a Dovetail data item (note or transcript) in markdown format, ready for Claude to read.",
+  getDataContentSchema.shape,
+  toolHandler(
+    "dovetail.getDataContent",
+    (input) => getDataContent(client, input),
+    (input) => `dataContent:${input.dataId}`
+  )
+);
+
+server.tool(
+  "dovetail_list_personal_insights",
+  "List insights scoped to a specific Dovetail user's projects. Supports pagination, filtering, and sorting.",
+  listPersonalInsightsSchema.shape,
+  toolHandler(
+    "dovetail.listPersonalInsights",
+    (input) => listPersonalInsights(client, input),
+    (input) => `personalInsights:${input.userId}:${JSON.stringify({ page: input.page, filter: input.filter })}`
+  )
+);
+
 // ── Start ──────────────────────────────────────────────────────────────────────
 
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  logger.info("Dovetail MCP server started", { version: "0.1.0" });
+  logger.info("Dovetail MCP server started", { version: "0.2.0" });
 }
 
 main().catch((err) => {

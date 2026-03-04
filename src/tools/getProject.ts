@@ -20,7 +20,7 @@ export async function getProject(client: DovetailClient, input: GetProjectInput)
 
   let insights;
   if (input.includeInsights) {
-    const insightsRes = await client.listInsights({ project_id: input.projectId, limit: 50 });
+    const insightsRes = await client.listInsights({ page: { limit: 50 }, filter: { project_id: input.projectId } });
     insights = insightsRes.data.map(normalizeInsight);
   }
 
